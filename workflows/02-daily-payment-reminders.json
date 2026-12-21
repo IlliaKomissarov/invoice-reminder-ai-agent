@@ -1,0 +1,520 @@
+{
+  "name": "02 Daily Payment Reminders",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Daily payment reminders\n\nRuns on weekdays. A rule gate decides, per invoice, whether to email the customer, only flag it for finance, or do nothing.\n\nGuards in the gate\n- one run per day\n- pause when the latest import is stale\n- only invoices present in the latest import\n- each stage is sent at most once per invoice\n- no final notice without an earlier overdue reminder\n- no pre due reminders for direct debit customers\n- pause while a promise to pay date is in the future\n- maximum emails per run\n- failed sends are never retried automatically, they are flagged for finance",
+        "height": 330,
+        "width": 760,
+        "color": 7
+      },
+      "id": "2e29e349-86f1-5560-8fbd-ff9f3b13177c",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1500,
+        -120
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "0 11 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "743ebc29-197b-5a48-989b-3bc67bfe91b2",
+      "name": "Weekdays 11:00",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -1500,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/reminder_runs' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=representation"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ run_date: new Date().toISOString().slice(0, 10) }) }}"
+      },
+      "id": "ee971728-6f01-54dd-ae1e-0ee9fb955696",
+      "name": "Claim Today's Run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -1260,
+        300
+      ],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ !$json.error }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "2a44ff8e-1841-596d-856d-54666c5b97de",
+      "name": "Run Claimed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1020,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/ingestion_runs?select=run_at&order=run_at.desc&limit=1' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        }
+      },
+      "id": "e524eac5-63e0-56bd-928b-a82ed2d2ce8c",
+      "name": "Latest Ingestion Run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -780,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/invoices?status=eq.due&amount_due=gt.0&select=*' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        }
+      },
+      "id": "e522a1e4-6960-5358-9f70-7d4d3d21c0ca",
+      "name": "Fetch Open Invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -540,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/outbound_reminders?select=invoice_id,stage' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        }
+      },
+      "id": "36e38f18-cbff-5d77-a89a-f24a8203ec4f",
+      "name": "Fetch Reminder History",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -300,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "// Decides, per open invoice, what happens today.\n//   action = 'email'      -> reminder is sent, logged and the invoice stage advances\n//   action = 'flag_only'  -> nothing is sent, invoice is flagged for finance review\n// ---------- CONFIG (edit here) ----------\nconst SENDER = 'accounts@example.com';\nconst MAX_EMAILS_PER_RUN = 50;\nconst MAX_IMPORT_AGE_HOURS = 30;\nconst STAGES = [ // order matters\n  { key: 'PRE_DUE',    minDays: -3, maxDays: -1 },\n  { key: 'DUE',        minDays: 0,  maxDays: 6 },\n  { key: 'OVERDUE_7',  minDays: 7,  maxDays: 20 },\n  { key: 'OVERDUE_21', minDays: 21, maxDays: 29 },\n  { key: 'FINAL',      minDays: 30, maxDays: 9999 },\n];\n// ----------------------------------------\nconst importRow = $('Latest Ingestion Run').first().json;\nconst importBody = Array.isArray(importRow.body) ? importRow.body[0] : importRow;\nconst lastImport = importBody && importBody.run_at ? new Date(importBody.run_at) : null;\nif (!lastImport || (Date.now() - lastImport.getTime()) / 3600000 > MAX_IMPORT_AGE_HOURS) {\n  return []; // stale data: chase nobody\n}\nconst invoices = $('Fetch Open Invoices').all().flatMap(i => Array.isArray(i.json.body) ? i.json.body : (Array.isArray(i.json) ? i.json : [i.json]));\nconst hist = $('Fetch Reminder History').all().flatMap(i => Array.isArray(i.json.body) ? i.json.body : (Array.isArray(i.json) ? i.json : [i.json]));\nconst sent = new Map();\nfor (const h of hist) { if (!sent.has(h.invoice_id)) sent.set(h.invoice_id, new Set()); sent.get(h.invoice_id).add(h.stage); }\n\nconst todayStr = new Date().toISOString().slice(0, 10);\nconst dayNum = (s) => { const m = String(s).match(/^(\\d{4})-(\\d{2})-(\\d{2})/); return Date.UTC(+m[1], +m[2] - 1, +m[3]) / 86400000; };\nconst today = dayNum(todayStr);\nconst money = (n) => Number(n).toLocaleString('en-GB', { style: 'currency', currency: 'GBP' });\nconst out = [];\nlet emails = 0;\n\nfor (const inv of invoices) {\n  if (new Date(inv.last_seen_at) < lastImport) continue;                 // not in the latest import\n  if (inv.human_intervention_required) continue;                         // already with finance\n  if (inv.promise_to_pay_date && inv.promise_to_pay_date >= todayStr) continue;\n  const days = today - dayNum(inv.due_date);\n  const stage = STAGES.find(s => days >= s.minDays && days <= s.maxDays);\n  if (!stage) continue;\n  const already = sent.get(inv.invoice_id) || new Set();\n  if (already.has(stage.key)) continue;                                  // never repeat a stage\n  if (inv.direct_debit && stage.key === 'PRE_DUE') continue;\n  if (stage.key === 'FINAL' && !(already.has('OVERDUE_7') || already.has('OVERDUE_21'))) {\n    out.push({ json: { action: 'flag_only', invoice_id: inv.invoice_id, invoice_number: inv.invoice_number, stage: stage.key, days_overdue: days, reason: 'no earlier overdue reminder on record' } });\n    continue;\n  }\n  if (!inv.contact_email) {\n    out.push({ json: { action: 'flag_only', invoice_id: inv.invoice_id, invoice_number: inv.invoice_number, stage: stage.key, days_overdue: days, reason: 'no contact email' } });\n    continue;\n  }\n  if (emails >= MAX_EMAILS_PER_RUN) continue;\n  emails++;\n  const overdue = days > 0;\n  const subject = stage.key === 'FINAL' ? `Final notice, invoice ${inv.invoice_number}` : overdue ? `Overdue invoice ${inv.invoice_number}` : `Payment reminder, invoice ${inv.invoice_number}`;\n  const lead = !overdue ? `This is a friendly reminder that invoice ${inv.invoice_number} for ${money(inv.amount_due)} is due on ${inv.due_date}.`\n    : stage.key === 'FINAL' ? `Invoice ${inv.invoice_number} for ${money(inv.amount_due)} is now ${days} days overdue. Please arrange payment today or contact us if there is a problem.`\n    : `Invoice ${inv.invoice_number} for ${money(inv.amount_due)} was due on ${inv.due_date} and is now ${days} days overdue.`;\n  out.push({ json: {\n    action: 'email', invoice_id: inv.invoice_id, invoice_number: inv.invoice_number, stage: stage.key, days_overdue: days,\n    to: inv.contact_email, sender: SENDER, subject,\n    html: `<p>Dear ${inv.customer_name},</p><p>${lead}</p><p>If you have already paid, thank you, and please ignore this message. If anything is unclear, just reply to this email and our finance team will help.</p><p>Kind regards,<br>Accounts team</p>`,\n    is_escalation: stage.key === 'FINAL',\n  } });\n}\nreturn out;"
+      },
+      "id": "9a074168-272b-5157-b6da-90b57e029c77",
+      "name": "Reminder Gate",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -60,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ $json.action === 'email' }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "07784a4d-9e13-547a-885f-a39128afe9ab",
+      "name": "Email Customer?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        180,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "subject": "={{ $json.subject }}",
+        "bodyContent": "={{ $json.html }}",
+        "toRecipients": "={{ $json.to }}",
+        "additionalFields": {
+          "bodyContentType": "html"
+        }
+      },
+      "id": "39f0e252-510b-5fe1-ae45-a8ae685384a7",
+      "name": "Send Reminder",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        420,
+        200
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "name": "Outlook account"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "jsCode": "// Pairs the Outlook result with the reminder it belongs to and records whether it went out.\nconst src = $('Email Customer?').item.json;\nconst err = $json.error;\nreturn { json: { ...src, sent_at: new Date().toISOString(), delivery_status: err ? 'failed' : 'sent', delivery_error: err ? String(err.message || err.description || '').slice(0, 500) : null } };",
+        "mode": "runOnceForEachItem"
+      },
+      "id": "a975f599-8df0-57d9-9196-b56795bbfa90",
+      "name": "Record Send Result",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        660,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/outbound_reminders' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ invoice_id: $json.invoice_id, stage: $json.stage, sent_at: $json.sent_at, delivery_status: $json.delivery_status, delivery_error: $json.delivery_error, to_email: $json.to }) }}"
+      },
+      "id": "5a3d20ea-356d-5b66-84a1-d0999969bb9a",
+      "name": "Log Reminder",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        900,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/invoices?invoice_id=eq.{{ $('Record Send Result').item.json.invoice_id }}' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ last_reminder_stage: $('Record Send Result').item.json.stage, last_reminder_sent_at: $('Record Send Result').item.json.sent_at, human_intervention_required: $('Record Send Result').item.json.is_escalation || $('Record Send Result').item.json.delivery_status === 'failed', human_intervention_reason: $('Record Send Result').item.json.delivery_status === 'failed' ? 'reminder email failed to send' : ($('Record Send Result').item.json.is_escalation ? 'final notice sent' : null) }) }}"
+      },
+      "id": "2e6c3bfd-daf4-509f-ab2e-0cf999afed1e",
+      "name": "Advance Invoice Stage",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        1140,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "method": "PATCH",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/invoices?invoice_id=eq.{{ $json.invoice_id }}' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ human_intervention_required: true, human_intervention_reason: $json.reason }) }}"
+      },
+      "id": "5ffe9593-6d87-56e4-96a5-b598b842678a",
+      "name": "Flag For Finance",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        420,
+        420
+      ]
+    }
+  ],
+  "connections": {
+    "Weekdays 11:00": {
+      "main": [
+        [
+          {
+            "node": "Claim Today's Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Claim Today's Run": {
+      "main": [
+        [
+          {
+            "node": "Run Claimed?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Run Claimed?": {
+      "main": [
+        [
+          {
+            "node": "Latest Ingestion Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Latest Ingestion Run": {
+      "main": [
+        [
+          {
+            "node": "Fetch Open Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Open Invoices": {
+      "main": [
+        [
+          {
+            "node": "Fetch Reminder History",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Reminder History": {
+      "main": [
+        [
+          {
+            "node": "Reminder Gate",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Reminder Gate": {
+      "main": [
+        [
+          {
+            "node": "Email Customer?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Email Customer?": {
+      "main": [
+        [
+          {
+            "node": "Send Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Flag For Finance",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send Reminder": {
+      "main": [
+        [
+          {
+            "node": "Record Send Result",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Record Send Result": {
+      "main": [
+        [
+          {
+            "node": "Log Reminder",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Log Reminder": {
+      "main": [
+        [
+          {
+            "node": "Advance Invoice Stage",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

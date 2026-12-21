@@ -1,0 +1,328 @@
+{
+  "name": "01 Invoice CSV Ingestion",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Invoice export ingestion\n\nWatches a mailbox for the daily invoice export, parses the CSV in code and upserts the invoices.\n\nWhy parsing is done in code: spreadsheet nodes guess date formats, and 05/09/2026 can silently become 9 May. Here dates are accepted only as DD/MM/YYYY or YYYY-MM-DD, and the whole import fails if too many rows are invalid.",
+        "height": 240,
+        "width": 760,
+        "color": 7
+      },
+      "id": "69af2a9c-aa3a-5716-a741-0192c545d854",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -1300,
+        -80
+      ]
+    },
+    {
+      "parameters": {
+        "pollTimes": {
+          "item": [
+            {
+              "mode": "everyX",
+              "value": 15,
+              "unit": "minutes"
+            }
+          ]
+        },
+        "filters": {
+          "hasAttachments": true
+        },
+        "options": {}
+      },
+      "id": "6196fb4a-d188-5907-be1e-1387fddece66",
+      "name": "Watch Export Mailbox",
+      "type": "n8n-nodes-base.microsoftOutlookTrigger",
+      "typeVersion": 1,
+      "position": [
+        -1300,
+        300
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "name": "Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ String($json.subject || '').toLowerCase().includes('invoice export') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "1596a8e9-4117-533e-b803-1f6f97991cd4",
+      "name": "Is Invoice Export?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -1060,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "messageAttachment",
+        "operation": "getAll",
+        "messageId": "={{ $json.id }}",
+        "returnAll": true,
+        "options": {}
+      },
+      "id": "f7cd4230-b6ad-5b03-b534-5a4517f8b5d8",
+      "name": "Get Attachments",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        -820,
+        300
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "name": "Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "options": {
+            "caseSensitive": true,
+            "leftValue": "",
+            "typeValidation": "strict"
+          },
+          "conditions": [
+            {
+              "id": "c1",
+              "leftValue": "={{ String($json.name || '').toLowerCase().endsWith('.csv') }}",
+              "rightValue": "",
+              "operator": {
+                "type": "boolean",
+                "operation": "true",
+                "singleValue": true
+              }
+            }
+          ],
+          "combinator": "and"
+        },
+        "options": {}
+      },
+      "id": "01963501-ba9d-55b1-90d2-7440880ca9ad",
+      "name": "Is CSV?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 2.2,
+      "position": [
+        -580,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "messageAttachment",
+        "operation": "get",
+        "messageId": "={{ $('Watch Export Mailbox').item.json.id }}",
+        "attachmentId": "={{ $json.id }}",
+        "binaryPropertyName": "data"
+      },
+      "id": "e923538a-a933-5d9f-9149-b457b072c2b5",
+      "name": "Download Attachment",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        -340,
+        300
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "name": "Outlook account"
+        }
+      }
+    },
+    {
+      "parameters": {
+        "jsCode": "// Reads the raw CSV bytes itself instead of using a spreadsheet node.\n// Dates are accepted ONLY as DD/MM/YYYY [HH:MM[:SS]] or YYYY-MM-DD. Anything else rejects the row.\nconst MAX_SKIP_RATIO = 0.1;\nconst REQUIRED = ['invoice_id', 'invoice_number', 'customer_id', 'customer_name', 'contact_email', 'issue_date', 'due_date', 'total', 'amount_due', 'status'];\n\nconst buf = await this.helpers.getBinaryDataBuffer(0, 'data');\nconst text = buf.toString('utf8').replace(/^\\uFEFF/, '');\n\nfunction parseCsv(src) {\n  const rows = []; let row = [], cell = '', q = false;\n  for (let i = 0; i < src.length; i++) {\n    const ch = src[i];\n    if (q) {\n      if (ch === '\"' && src[i + 1] === '\"') { cell += '\"'; i++; }\n      else if (ch === '\"') q = false;\n      else cell += ch;\n    } else if (ch === '\"') q = true;\n    else if (ch === ',') { row.push(cell); cell = ''; }\n    else if (ch === '\\n' || ch === '\\r') {\n      if (ch === '\\r' && src[i + 1] === '\\n') i++;\n      row.push(cell); cell = '';\n      if (row.some(c => c !== '')) rows.push(row);\n      row = [];\n    } else cell += ch;\n  }\n  row.push(cell);\n  if (row.some(c => c !== '')) rows.push(row);\n  return rows;\n}\n\nfunction toIsoDate(v) {\n  const s = String(v || '').trim();\n  let m = s.match(/^(\\d{2})\\/(\\d{2})\\/(\\d{4})(?:\\s+\\d{2}:\\d{2}(?::\\d{2})?)?$/);\n  if (m) { const [_, d, mo, y] = m; return valid(+y, +mo, +d) ? `${y}-${mo}-${d}` : null; }\n  m = s.match(/^(\\d{4})-(\\d{2})-(\\d{2})$/);\n  if (m) { const [_, y, mo, d] = m; return valid(+y, +mo, +d) ? `${y}-${mo}-${d}` : null; }\n  return null;\n}\nfunction valid(y, mo, d) { const t = new Date(Date.UTC(y, mo - 1, d)); return t.getUTCFullYear() === y && t.getUTCMonth() === mo - 1 && t.getUTCDate() === d; }\n\nconst rows = parseCsv(text);\nif (rows.length < 2) throw new Error('CSV has no data rows');\nconst header = rows[0].map(h => h.trim().toLowerCase().replace(/\\s+/g, '_'));\nconst missing = REQUIRED.filter(c => !header.includes(c));\nif (missing.length) throw new Error('CSV is missing columns: ' + missing.join(', '));\n\nconst runAt = new Date().toISOString();\nconst valid_rows = [], skipped = [];\nfor (const r of rows.slice(1)) {\n  const o = Object.fromEntries(header.map((h, i) => [h, (r[i] ?? '').trim()]));\n  const issue = toIsoDate(o.issue_date), due = toIsoDate(o.due_date);\n  const total = Number(o.total), amountDue = Number(o.amount_due);\n  if (!o.invoice_id || !issue || !due || Number.isNaN(total) || Number.isNaN(amountDue)) { skipped.push(o.invoice_number || o.invoice_id || '(blank)'); continue; }\n  valid_rows.push({\n    invoice_id: o.invoice_id, invoice_number: o.invoice_number, customer_id: o.customer_id, customer_name: o.customer_name,\n    contact_email: o.contact_email.toLowerCase(), issue_date: issue, due_date: due, total, amount_due: amountDue,\n    status: o.status.toLowerCase(), direct_debit: /^(yes|true|1)$/i.test(o.direct_debit || ''), last_seen_at: runAt,\n  });\n}\nif (skipped.length / (rows.length - 1) > MAX_SKIP_RATIO) throw new Error(`Too many invalid rows (${skipped.length} of ${rows.length - 1}). Import stopped.`);\nreturn [{ json: { invoices: valid_rows, stats: { valid: valid_rows.length, skipped: skipped.length, skipped_samples: skipped.slice(0, 10) }, run_at: runAt } }];"
+      },
+      "id": "f66a5472-9bb7-52a7-9f44-9bc172ee545e",
+      "name": "Parse and Normalise CSV",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        -100,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/invoices?on_conflict=invoice_id' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Prefer",
+              "value": "resolution=merge-duplicates,return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($json.invoices) }}"
+      },
+      "id": "539425b9-6f5d-5987-885c-c2b046f8da52",
+      "name": "Upsert Invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        140,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/ingestion_runs' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Prefer",
+              "value": "return=minimal"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ run_at: $('Parse and Normalise CSV').item.json.run_at, rows_ok: $('Parse and Normalise CSV').item.json.stats.valid, rows_rejected: $('Parse and Normalise CSV').item.json.stats.skipped }) }}"
+      },
+      "id": "a0e71251-d570-546e-a446-f9a91e2ea686",
+      "name": "Log Ingestion Run",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        380,
+        300
+      ]
+    }
+  ],
+  "connections": {
+    "Watch Export Mailbox": {
+      "main": [
+        [
+          {
+            "node": "Is Invoice Export?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is Invoice Export?": {
+      "main": [
+        [
+          {
+            "node": "Get Attachments",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Get Attachments": {
+      "main": [
+        [
+          {
+            "node": "Is CSV?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Is CSV?": {
+      "main": [
+        [
+          {
+            "node": "Download Attachment",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Download Attachment": {
+      "main": [
+        [
+          {
+            "node": "Parse and Normalise CSV",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Parse and Normalise CSV": {
+      "main": [
+        [
+          {
+            "node": "Upsert Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Upsert Invoices": {
+      "main": [
+        [
+          {
+            "node": "Log Ingestion Run",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}

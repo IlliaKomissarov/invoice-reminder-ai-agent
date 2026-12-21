@@ -1,0 +1,225 @@
+{
+  "name": "03 Daily Finance Report",
+  "nodes": [
+    {
+      "parameters": {
+        "content": "## Daily finance report\n\nRuns after the reminders. Summarises what was sent today, what failed and which invoices need a person. Sent even on days with no reminders.",
+        "height": 180,
+        "width": 560,
+        "color": 7
+      },
+      "id": "cec984e7-464d-5604-b268-01ede8abe653",
+      "name": "Overview",
+      "type": "n8n-nodes-base.stickyNote",
+      "typeVersion": 1,
+      "position": [
+        -800,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "rule": {
+          "interval": [
+            {
+              "field": "cronExpression",
+              "expression": "30 11 * * 1-5"
+            }
+          ]
+        }
+      },
+      "id": "096b1154-7235-525d-860c-fdc9ec3658b3",
+      "name": "Weekdays 11:30",
+      "type": "n8n-nodes-base.scheduleTrigger",
+      "typeVersion": 1.2,
+      "position": [
+        -800,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/outbound_reminders?sent_at=gte.{{ new Date().toISOString().slice(0, 10) }}&select=*' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        }
+      },
+      "id": "2ed542ad-33de-5ed5-8d1b-1dd0734f8b83",
+      "name": "Fetch Today's Reminders",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -560,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/invoices?human_intervention_required=eq.true&status=eq.due&select=invoice_number,customer_name,amount_due,due_date,human_intervention_reason&order=due_date.asc' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        }
+      },
+      "id": "ce9c671d-8d2e-50d5-9f94-0a2f6736dd1c",
+      "name": "Fetch Flagged Invoices",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -320,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "method": "GET",
+        "url": "={{ $env.SUPABASE_URL + '/rest/v1/customer_replies?received_at=gte.{{ new Date().toISOString().slice(0, 10) }}&select=classification' }}",
+        "options": {},
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "apikey",
+              "value": "={{ $env.SUPABASE_SERVICE_KEY }}"
+            },
+            {
+              "name": "Authorization",
+              "value": "=Bearer {{ $env.SUPABASE_SERVICE_KEY }}"
+            }
+          ]
+        }
+      },
+      "id": "a2182b88-2638-50bb-bcb3-59506f7bb367",
+      "name": "Fetch Today's Replies",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [
+        -80,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "jsCode": "const rows = (node) => $(node).all().flatMap(i => Array.isArray(i.json.body) ? i.json.body : (Array.isArray(i.json) ? i.json : [i.json])).filter(r => r && typeof r === 'object' && !r.error);\nconst sent = rows(\"Fetch Today's Reminders\");\nconst flagged = rows('Fetch Flagged Invoices');\nconst replies = rows(\"Fetch Today's Replies\");\nconst byStage = {};\nfor (const r of sent) byStage[r.stage] = (byStage[r.stage] || 0) + 1;\nconst failed = sent.filter(r => r.delivery_status === 'failed').length;\nconst byClass = {};\nfor (const r of replies) byClass[r.classification] = (byClass[r.classification] || 0) + 1;\nconst li = (obj) => Object.keys(obj).length ? Object.entries(obj).map(([k, v]) => `<li>${k}: ${v}</li>`).join('') : '<li>none</li>';\nconst table = flagged.length\n  ? `<table border=\"1\" cellpadding=\"6\" style=\"border-collapse:collapse\"><tr><th>Invoice</th><th>Customer</th><th>Amount due</th><th>Due</th><th>Reason</th></tr>${flagged.map(f => `<tr><td>${f.invoice_number}</td><td>${f.customer_name}</td><td>${Number(f.amount_due).toFixed(2)}</td><td>${f.due_date}</td><td>${f.human_intervention_reason || ''}</td></tr>`).join('')}</table>`\n  : '<p>No invoices need review.</p>';\nconst html = `<h3>Payment reminders, ${new Date().toISOString().slice(0, 10)}</h3><p>Reminders sent: ${sent.length - failed}. Failed: ${failed}.</p><ul>${li(byStage)}</ul><h4>Customer replies today</h4><ul>${li(byClass)}</ul><h4>Needs review (${flagged.length})</h4>${table}`;\nreturn [{ json: { html, subject: `Payment reminders report, ${new Date().toISOString().slice(0, 10)}`, escalations: flagged.length } }];"
+      },
+      "id": "e5a5e8e7-b5f0-5d58-bce2-f74be8a76d82",
+      "name": "Build Report",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [
+        160,
+        260
+      ]
+    },
+    {
+      "parameters": {
+        "resource": "message",
+        "operation": "send",
+        "subject": "={{ $json.subject }}",
+        "bodyContent": "={{ $json.html }}",
+        "toRecipients": "={{ $env.FINANCE_REPORT_TO }}",
+        "additionalFields": {
+          "bodyContentType": "html"
+        }
+      },
+      "id": "f34a33ad-e6a1-5a0b-8b8f-ac678d462f30",
+      "name": "Send Report",
+      "type": "n8n-nodes-base.microsoftOutlook",
+      "typeVersion": 2,
+      "position": [
+        400,
+        260
+      ],
+      "credentials": {
+        "microsoftOutlookOAuth2Api": {
+          "name": "Outlook account"
+        }
+      }
+    }
+  ],
+  "connections": {
+    "Weekdays 11:30": {
+      "main": [
+        [
+          {
+            "node": "Fetch Today's Reminders",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Today's Reminders": {
+      "main": [
+        [
+          {
+            "node": "Fetch Flagged Invoices",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Flagged Invoices": {
+      "main": [
+        [
+          {
+            "node": "Fetch Today's Replies",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Fetch Today's Replies": {
+      "main": [
+        [
+          {
+            "node": "Build Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Build Report": {
+      "main": [
+        [
+          {
+            "node": "Send Report",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "pinData": {},
+  "settings": {
+    "executionOrder": "v1"
+  },
+  "active": false
+}
